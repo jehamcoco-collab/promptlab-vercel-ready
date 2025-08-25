@@ -22,7 +22,7 @@
     #app{height:100svh;display:flex;flex-direction:column}
     header{display:flex;align-items:center;gap:12px;justify-content:space-between;padding:10px 14px;border-bottom:1px solid var(--border);background:var(--panel)}
     .brand{display:flex;align-items:center;gap:10px;font-weight:700}
-    .brand .dot{width:10px;height:10px;border-radius:50%;background:var(--primary)}
+    .brand .dot{width:10px;height:10px;border-radius:50%;background:var(--primary);transition:transform .2s ease}
     .toolbar{display:flex;align-items:center;gap:8px}
     .select,.btn{border:1px solid var(--border);background:#fff;padding:8px 10px;border-radius:10px;font-size:14px;cursor:pointer}
     .btn.primary{background:var(--primary);color:#fff;border-color:var(--primary)}
@@ -59,6 +59,15 @@
       .sidebar.open{display:flex}
       .chat{border-right:none}
     }
+    /* ====== Loading animations ====== */
+    @keyframes blink {0%{opacity:.2} 20%{opacity:1} 100%{opacity:.2}}
+    .typing-dots{display:inline-flex;gap:6px;align-items:center;min-height:12px}
+    .typing-dots span{width:8px;height:8px;border-radius:999px;background:#9ca3af;animation:blink 1.4s infinite both}
+    .typing-dots span:nth-child(2){animation-delay:.2s}
+    .typing-dots span:nth-child(3){animation-delay:.4s}
+    @keyframes pulse {0%{transform:scale(1);opacity:.7} 50%{transform:scale(1.35);opacity:1} 100%{transform:scale(1);opacity:.7}}
+    .loading .brand .dot{animation:pulse 1s ease-in-out infinite}
+    .btn[disabled]{opacity:.7;cursor:not-allowed}
   </style>
 </head>
 <body>
@@ -82,9 +91,6 @@
           <div class="composer-inner">
             <textarea id="input" placeholder="프롬프트를 입력하고 Enter(또는 ⌘/Ctrl+Enter)로 전송" rows="1"></textarea>
             <button id="send" class="btn primary">보내기</button>
-          </div>
-          <div class="muted" style="max-width:900px;margin:6px auto 0 auto;">
-            ※ 본 데모는 학습용입니다. 요청/응답 및 첨삭 결과는 이 브라우저의 <strong>웹 스토리지(localStorage)</strong>에 저장됩니다.
           </div>
         </div>
       </section>
@@ -111,12 +117,6 @@
             <button class="btn tip-btn" data-t="제약: 7개 이하의 단계로, 각 단계는 12~18단어로 작성하세요.">제약조건</button>
             <button class="btn tip-btn" data-t="품질: 가정하지 말고, 불확실하면 '근거 불충분'으로 표시하세요.">안전/근거</button>
           </div>
-
-          <hr style="margin:14px 0;border:none;border-top:1px solid var(--border)" />
-
-          <div class="muted" style="font-size:12px">
-            ⚠️ API 키는 브라우저에 넣지 마세요. 서버 프록시를 사용하세요.
-          </div>
         </div>
       </aside>
     </div>
@@ -126,8 +126,6 @@
 
   <script>
     // ========================== Vercel용 설정 ==========================
-    // 같은 Vercel 프로젝트에 "api/openai.js"를 배포하면, 같은 도메인 기준으로
-    // 상대 경로 /api/openai 로 접근 가능합니다.
     const PROXY_URL = "/api/openai";
 
     const STORAGE_KEY = "promptlab_state_v1";
@@ -208,6 +206,31 @@
       messagesEl.scrollTop = messagesEl.scrollHeight;
     }
 
+    function showTyping(){
+      const row = document.createElement("div");
+      row.className = "row assistant";
+      const avatar = document.createElement("div");
+      avatar.className = "avatar";
+      avatar.textContent = "G";
+      const bubble = document.createElement("div");
+      bubble.className = "bubble";
+      const dots = document.createElement("div");
+      dots.className = "typing-dots";
+      dots.innerHTML = "<span></span><span></span><span></span>";
+      bubble.appendChild(dots);
+      const meta = document.createElement("div");
+      meta.className = "meta muted";
+      meta.textContent = "생성 중...";
+      const wrap = document.createElement("div");
+      wrap.appendChild(bubble); wrap.appendChild(meta);
+      row.appendChild(avatar); row.appendChild(wrap);
+      messagesEl.appendChild(row);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+      return {
+        remove(){ row.remove(); }
+      };
+    }
+
     function saveState(){
       state.model = modelSelect.value;
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
@@ -273,6 +296,13 @@
       renderCritique(instant);
       saveState();
 
+      // Loading UI on
+      document.body.classList.add("loading");
+      sendBtn.disabled = true;
+      const origBtnText = sendBtn.textContent;
+      sendBtn.textContent = "생성 중...";
+      const typing = showTyping();
+
       try{
         const model = modelSelect.value;
         const body = buildRequestBody(model, text);
@@ -298,6 +328,8 @@
           answerText = String(parsed.answer);
           critique = parsed.critique || null;
         }
+
+        typing.remove();
         appendMessage('assistant', answerText, new Date());
         state.history.push({role:'assistant', text: answerText, ts: Date.now()});
         if(critique){
@@ -307,10 +339,15 @@
         saveState(); syncCritiquePanelFromLast();
       }catch(err){
         console.error(err);
+        typing.remove();
         appendMessage('assistant', "❌ 요청 중 오류가 발생했습니다.\n\n" + String(err.message||err), new Date());
         state.history.push({role:'assistant', text: "(오류)", ts: Date.now()});
         saveState();
       }finally{
+        // Loading UI off
+        document.body.classList.remove("loading");
+        sendBtn.disabled = false;
+        sendBtn.textContent = "보내기";
         inputEl.value = ""; autoGrow(inputEl);
       }
     }
@@ -342,7 +379,7 @@
       return {
         model,
         input: combined,
-        text: { format: { type: "json_object" } }
+        text: { format: { type: "json_object" } } // <-- JSON 모드 최신 규격
       };
     }
 
